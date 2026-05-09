@@ -16,7 +16,7 @@
 | Session storage | SQLite via [rusqlite](https://github.com/rusqlite/rusqlite) |
 | Frontend | HTML + CSS + vanilla JS (rendered in Tauri webview) |
 | Config | TOML (`jammr.toml` in project root; user config in `~/.jammr/`) |
-| Knowledge base | TOML files in `knowledge/` — bundled into the binary |
+| Knowledge base | TOML files in `knowledge/` — bundled into the binary at compile time |
 
 ---
 
@@ -30,7 +30,7 @@ jammr/
 │       ├── main.rs
 │       ├── audio/
 │       │   ├── mod.rs            # audio subsystem entry point
-│       │   ├── capture.rs        # CPAL device selection + Scarlett input stream
+│       │   ├── capture.rs        # CPAL device enumeration + selected input stream
 │       │   ├── buffer.rs         # lock-free ring buffer for audio frames
 │       │   └── config.rs         # sample rate, buffer size, device config structs
 │       ├── pitch/
@@ -115,11 +115,13 @@ Audio capture requires a real audio interface at dev time. Use `--features mock-
 
 ## Configuration
 
-`jammr.toml` at the project root is the user-facing config. On first run jammr copies it to `~/.jammr/jammr.toml` and reads from there.
+`jammr.toml` at the project root is the default config template. On first run jammr copies it to `~/.jammr/jammr.toml` (cross-platform; used on macOS, Windows, and Linux) and reads from there.
+
+The `[audio] device_name` field is populated automatically when the user selects their interface in the first-run device picker — it is not intended to be set manually.
 
 ```toml
 [audio]
-device = "Scarlett"       # partial match on device name; first match wins
+device_name = ""          # set by device picker on first run; do not edit manually
 input_channel = 1
 sample_rate = 44100
 buffer_ms = 20
@@ -139,31 +141,31 @@ data_dir = "~/.jammr/sessions"
 ## Architecture: Key Decisions
 
 ### Audio pipeline
-- CPAL opens the Scarlett input stream on a dedicated thread.
+- On first run, jammr enumerates all available CPAL input devices and presents them to the user in a picker. The selected device name is stored in config.
+- CPAL opens the selected input stream on a dedicated thread.
 - Frames are written into a lock-free ring buffer (power-of-2 size).
 - The pitch detector reads from the ring buffer at its own cadence — decoupled from audio callback latency.
-- Pitch detector output is a `(f32, f32)` tuple: `(frequency_hz, confidence)`. Frames with confidence below threshold are treated as silence.
+- Pitch detector output is a `(f32, f32)` tuple: `(frequency_hz, confidence)`. Frames below confidence threshold are treated as silence.
 
 ### Pitch detection
 - `yin.rs` implements YIN as the baseline — no model weights, ~1% CPU, good for DAW coexistence.
-- `crepe.rs` wraps ONNX Runtime (`ort` crate). CREPE model weights are embedded via `include_bytes!` at compile time for the bundled binary.
+- `crepe.rs` wraps ONNX Runtime (`ort` crate). CREPE model weights are embedded via `include_bytes!` at compile time. The binary is larger (~5–25 MB depending on model variant) and self-contained — no sidecar files.
 - `detector.rs` exposes a `Detector` trait so the rest of the system is pitch-algorithm-agnostic.
 
 ### Chord classification
-- v1 uses a **deterministic lookup table** (pitch class set → chord name). No model training required.
-- The table covers all standard triads, 7th chords, and common extensions. Ambiguous pitch sets prefer the most compact voicing.
-- If/when accuracy demands it, a small neural classifier can replace the lookup table behind the same `chord.rs` interface.
+- **v1:** Deterministic lookup table — pitch class set → chord name. No training required. Covers standard triads, 7th chords, and common extensions. Ambiguous pitch sets prefer the most compact voicing.
+- **v2 (planned):** Before implementing a custom classifier, research existing models: Chordino (VAMP plugin, C++), ACE (Automatic Chord Estimation research), and any ONNX-exportable deep learning variants. If a suitable pre-trained model exists, integrate it. If not, design a training pipeline and dataset strategy. v2 replaces the lookup table behind the same `chord.rs` interface — no upstream changes required.
 
 ### Theory knowledge base
-- TOML files in `knowledge/concepts/` are loaded and indexed at startup by `knowledge.rs`.
+- TOML files in `knowledge/concepts/` are loaded and indexed at startup by `knowledge.rs` via `include_dir!` — bundled into the binary at compile time.
 - Each concept declares `triggers` — event types that make it relevant (e.g. `borrowed_chord_detected`).
 - `explainer.rs` matches live harmonic events against concept triggers and returns the best match.
 - Contextual template variables (`{chord}`, `{key}`) are substituted at surface time, not at load time.
-- Knowledge files are bundled in the binary via `include_dir!` — users can override by placing files in `~/.jammr/knowledge/`.
+- **The knowledge base is a community asset.** Users and contributors are encouraged to submit new concept files as pull requests to the main repository. Adding a new concept requires only writing a TOML file — no Rust knowledge needed.
 
 ### Session logging
 - jammr logs **harmonic events only** — no audio is ever written to disk.
-- Events are stored in SQLite (`~/.jammr/sessions/<date>.db`) via `rusqlite`.
+- Events are stored in SQLite at `~/.jammr/sessions/<date>.db` via `rusqlite`. The `~/.jammr` path is used cross-platform for simplicity.
 - Schema is migrations-based (embedded SQL, applied at startup).
 - `history.rs` provides read queries for cross-session analysis (keys played, chord functions visited, session count).
 
@@ -196,10 +198,14 @@ data_dir = "~/.jammr/sessions"
 
 ---
 
-## Open Questions (Unresolved)
+## Architecture Decisions
 
-1. **CPAL device enumeration** — reliable Scarlett detection across Mac/Windows? Partial name match may not be sufficient on Windows where device names differ.
-2. **ONNX bundling** — `include_bytes!` for model weights vs. shipping weights alongside the binary. Binary size trade-off (~5 MB tiny, ~25 MB full).
-3. **Knowledge base override** — user-editable `~/.jammr/knowledge/` directory vs. read-only bundled files. Merge strategy if both exist.
-4. **Session storage location** — `~/.jammr` vs. `XDG_DATA_HOME` on Linux. macOS: `~/Library/Application Support/jammr`?
-5. **Chord classifier v1 scope** — how many extended chord types to cover before shipping Phase 2?
+All open questions from the initial design are resolved:
+
+| Question | Decision |
+|---|---|
+| CPAL device selection | UI picker on first run — enumerate all plugged-in inputs, user selects; name saved to config |
+| ONNX model weights | Embedded in binary via `include_bytes!` — self-contained, larger binary accepted |
+| Chord classifier v1 | Deterministic lookup table; research existing classifiers before committing to training for v2 |
+| Knowledge base delivery | Bundled in binary; community-contributed via pull request — no local override directory |
+| Session storage path | `~/.jammr` cross-platform — simple and predictable |

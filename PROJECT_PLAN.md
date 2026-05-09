@@ -6,7 +6,7 @@
 
 ## Overview
 
-jammr listens through your audio interface (Scarlett), detects pitch in real time, infers chords and harmonic context, surfaces theory explanations tied to what you just played, tracks your habits over time, and gently pushes you toward growth. No LLM dependency. No web app. Runs locally, works offline, ships as a native desktop application.
+jammr listens through your audio interface, detects pitch in real time, infers chords and harmonic context, surfaces theory explanations tied to what you just played, tracks your habits over time, and gently pushes you toward growth. No LLM dependency. No web app. Runs locally, works offline, ships as a native desktop application.
 
 ---
 
@@ -122,6 +122,8 @@ concepts = ["parallel-modes", "borrowed-chords", "dorian"]
 
 The `contextual` field uses template variables — jammr fills in the actual chord and key from the live session. Theory tied to your exact moment, not a generic textbook entry.
 
+**Contributing:** The knowledge base is community-driven. Adding a new concept requires only writing a TOML file — no Rust knowledge needed. Contributions via pull request are welcomed and encouraged. The more concepts in the base, the smarter jammr gets for everyone.
+
 ---
 
 ## Session Data Model
@@ -159,7 +161,7 @@ jammr never records audio. It logs harmonic events only:
 }
 ```
 
-Stored in SQLite via `rusqlite`. Small, fast, queryable, no external database dependency.
+Stored in SQLite at `~/.jammr/sessions/` via `rusqlite`. Small, fast, queryable, no external database dependency.
 
 ---
 
@@ -198,11 +200,11 @@ A **harmonic range map** — shows which chord qualities, functions, and keys yo
 ### Phase 1 — Audio Foundation
 **Goal:** Prove the hardware pipeline works end to end.
 
-- [ ] CPAL audio capture from Scarlett input
+- [ ] CPAL audio capture: enumerate all plugged-in input devices
+- [ ] First-run device picker: present enumerated devices to user, save selection to `~/.jammr/jammr.toml`
 - [ ] Lock-free ring buffer for audio frames
 - [ ] YIN pitch detection running in real time
 - [ ] Terminal output: note name + frequency as you play
-- [ ] Device enumeration: list available inputs, partial-name match for Scarlett
 
 **Done when:** You can pluck a string and see the note name printed in the terminal with <20ms latency.
 
@@ -211,13 +213,14 @@ A **harmonic range map** — shows which chord qualities, functions, and keys yo
 ### Phase 2 — Harmony Engine
 **Goal:** Pitch → chord → harmonic function in real time.
 
-- [ ] Pitch class set → chord classifier (deterministic lookup table)
+- [ ] Pitch class set → chord classifier (deterministic lookup table, v1)
 - [ ] Key inference from chord sequence (weighted voting)
 - [ ] Harmonic function labeling: tonic / subdominant / dominant / borrowed
 - [ ] Tension scoring (0.0–1.0 float)
 - [ ] Console output: chord name, key, function, tension as you play
+- [ ] Research existing chord classifier models for v2 (Chordino, ACE, ONNX-exportable deep learning variants); document findings and define training pipeline if no suitable pre-trained model exists
 
-**Done when:** Playing a ii–V–I in C prints the correct chord names and functions with correct tension arc.
+**Done when:** Playing a ii–V–I in C prints the correct chord names and functions with correct tension arc. v2 classifier research is documented.
 
 ---
 
@@ -225,8 +228,9 @@ A **harmonic range map** — shows which chord qualities, functions, and keys yo
 **Goal:** Add ML-based pitch detection as an optional higher-accuracy backend.
 
 - [ ] ONNX Runtime setup via `ort` crate
-- [ ] CREPE-tiny model loaded and running (weights embedded in binary)
-- [ ] Config switching: `pitch_detection = "yin"` vs `"crepe-tiny"`
+- [ ] CREPE-tiny model weights embedded via `include_bytes!` (binary grows ~5 MB — accepted)
+- [ ] CREPE-small and CREPE-full variants embedded behind feature flags
+- [ ] Config switching: `pitch_detection = "yin"` vs `"crepe-tiny"` etc.
 - [ ] GPU vs CPU routing via `[compute]` config
 - [ ] Accuracy + latency benchmark: YIN vs CREPE-tiny on same input
 
@@ -258,7 +262,7 @@ A **harmonic range map** — shows which chord qualities, functions, and keys yo
 - [ ] Dark theme: accent color decision, typography, spacing
 - [ ] Full aesthetic pass: matches design direction in CLAUDE.md
 
-**Done when:** The UI looks and feels right when playing a real guitar through the Scarlett.
+**Done when:** The UI looks and feels right when playing a real guitar through the audio interface.
 
 ---
 
@@ -267,13 +271,13 @@ A **harmonic range map** — shows which chord qualities, functions, and keys yo
 
 - [ ] Knowledge base schema finalized
 - [ ] Seed content: 20–30 concept files covering common harmonic events
-- [ ] `knowledge.rs`: load and index all concepts at startup
+- [ ] `knowledge.rs`: load and index all concepts via `include_dir!` at compile time
 - [ ] `explainer.rs`: event → trigger match → concept lookup
 - [ ] Template variable substitution: `{chord}`, `{key}`, `{function}`
 - [ ] Theory panel in UI: displays contextual explanation with fade-in
-- [ ] User-override directory: `~/.jammr/knowledge/` files take precedence
+- [ ] CONTRIBUTING guide for knowledge base: how to write and submit a concept TOML file
 
-**Done when:** Playing a borrowed chord surfaces the modal interchange explanation in the UI within 1–2 seconds.
+**Done when:** Playing a borrowed chord surfaces the modal interchange explanation in the UI within 1–2 seconds. CONTRIBUTING guide is published.
 
 ---
 
@@ -296,8 +300,8 @@ A **harmonic range map** — shows which chord qualities, functions, and keys yo
 ### Phase 8 — Polish
 **Goal:** Ship-ready experience for real daily use.
 
-- [ ] Compute config UI: model selector, device picker, CPU cap slider
-- [ ] First-run onboarding: device detection, Scarlett setup walkthrough
+- [ ] Compute config UI: model selector, device picker (change device without re-running onboarding), CPU cap slider
+- [ ] First-run onboarding: device picker, sample rate confirmation, test tone
 - [ ] Error states: audio device not found, model weights missing, SQLite failure
 - [ ] Headless/terminal mode (`--headless` flag, ratatui display) — optional
 - [ ] macOS + Windows packaging: `.app`, `.dmg`, `.msi`
@@ -308,13 +312,17 @@ A **harmonic range map** — shows which chord qualities, functions, and keys yo
 
 ---
 
-## Open Questions
+## Architecture Decisions
 
-1. **CPAL device enumeration** — how to handle Scarlett detection reliably across platforms? Partial name match may not be sufficient on Windows where device names differ significantly.
-2. **ONNX bundling** — `include_bytes!` for model weights (binary grows by 5–25 MB) vs. shipping weights as sidecar files alongside the binary.
-3. **Chord classifier scope** — train a small neural classifier or use a deterministic pitch-set-to-chord lookup table for v1? Lookup table is simpler; classifier handles inversions and partial chords better.
-4. **Knowledge base delivery** — TOML files bundled in the binary via `include_dir!` or read from a user-editable directory? Bundled is simpler; editable is more flexible.
-5. **Session storage location** — `~/.jammr` vs. `XDG_DATA_HOME` on Linux, `~/Library/Application Support/jammr` on macOS, `%APPDATA%\jammr` on Windows. Follow OS conventions or let user configure?
+All design questions are resolved:
+
+| Question | Decision |
+|---|---|
+| CPAL device selection | UI picker on first run — enumerate all plugged-in inputs, user selects; name saved to `~/.jammr/jammr.toml` |
+| ONNX model weights | Embedded in binary via `include_bytes!` — self-contained; larger binary accepted |
+| Chord classifier v1 | Deterministic lookup table; research existing classifiers before committing to training for v2 |
+| Knowledge base delivery | Bundled in binary via `include_dir!`; community-contributed via pull request |
+| Session storage path | `~/.jammr` cross-platform — simple and predictable |
 
 ---
 
